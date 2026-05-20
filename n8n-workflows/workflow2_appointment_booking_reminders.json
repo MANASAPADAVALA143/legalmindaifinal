@@ -1,0 +1,359 @@
+{
+  "name": "AttorneyAI - Workflow 2 - Appointment Booking & Reminders",
+  "nodes": [
+    {
+      "id": "Webhook",
+      "name": "VAPI Appointment Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [260, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "attorneyai/appointment-booked",
+        "responseMode": "onReceived",
+        "responseData": "default"
+      }
+    },
+    {
+      "id": "SetAppointmentData",
+      "name": "Set Appointment Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [540, 300],
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "string": [
+            { "name": "appointmentId", "value": "={{$json[\"appointment_id\"] || $json[\"id\"]}}" },
+            { "name": "clientName", "value": "={{$json[\"client_name\"]}}" },
+            { "name": "clientPhone", "value": "={{$json[\"client_phone\"]}}" },
+            { "name": "clientEmail", "value": "={{$json[\"client_email\"] || \"\"}}" },
+            { "name": "caseType", "value": "={{$json[\"case_type\"]}}" },
+            { "name": "lawyerId", "value": "={{$json[\"lawyer_id\"]}}" },
+            { "name": "datetime", "value": "={{$json[\"datetime\"]}}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "CheckCalendarConflicts",
+      "name": "Check Calendar Conflicts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [820, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.GCAL_BASE_URL}}/events",
+        "authentication": "predefinedCredentialType",
+        "sendQuery": true,
+        "queryParametersUi": {
+          "parameter": [
+            { "name": "time", "value": "={{$json[\"datetime\"]}}" },
+            { "name": "lawyer_id", "value": "={{$json[\"lawyerId\"]}}" }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "gcalAuth"
+        }
+      }
+    },
+    {
+      "id": "IfNoConflict",
+      "name": "IF No Conflict",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1100, 300],
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json[\"total\"] || $json[\"count\"] || 0}}",
+              "operation": "equal",
+              "value2": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "CreateCalendarEvent",
+      "name": "Create Calendar Event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1380, 220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.GCAL_BASE_URL}}/events",
+        "authentication": "predefinedCredentialType",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  summary: `Consultation with ${$json.clientName}`,\n  start: { dateTime: $json.datetime },\n  end: { dateTime: $json.datetime },\n  description: `Case type: ${$json.caseType}\\nPhone: ${$json.clientPhone}\\nEmail: ${$json.clientEmail}`,\n  attendees: $json.clientEmail ? [{ email: $json.clientEmail }] : []\n} }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "gcalAuth"
+        }
+      }
+    },
+    {
+      "id": "SendSMSTwilio",
+      "name": "Send Confirmation SMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1660, 160],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.TWILIO_API_BASE_URL}}/Messages.json",
+        "authentication": "predefinedCredentialType",
+        "options": {},
+        "queryParametersUi": {
+          "parameter": [
+            { "name": "To", "value": "={{$json.clientPhone}}" },
+            { "name": "From", "value": "={{$env.TWILIO_FROM_NUMBER}}" },
+            {
+              "name": "Body",
+              "value": "={{`Your consultation with our firm is booked for ${$json.datetime}. Reply STOP to unsubscribe.`}}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "twilioAuth"
+        }
+      }
+    },
+    {
+      "id": "SendEmail",
+      "name": "Send Confirmation Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1660, 260],
+      "parameters": {
+        "fromEmail": "={{$env.APPOINTMENT_FROM_EMAIL}}",
+        "toEmail": "={{$json.clientEmail}}",
+        "subject": "={{`Your consultation is confirmed - ${$json.datetime}`}}",
+        "text": "={{`Dear ${$json.clientName},\\n\\nYour consultation is confirmed for ${$json.datetime}. Case type: ${$json.caseType}.\\n\\nPlease complete the intake form here: ${$env.INTAKE_FORM_URL}\\nOffice directions: ${$env.OFFICE_DIRECTIONS_URL}\\n\\nBest regards,\\n${$env.FIRM_NAME}`}}"
+      }
+    },
+    {
+      "id": "ScheduleSMSReminder",
+      "name": "Schedule SMS Reminder (24h)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1940, 160],
+      "parameters": {
+        "language": "JavaScript",
+        "code": "const item = items[0];\nconst date = new Date(item.json.datetime);\nconst reminder = new Date(date.getTime() - 24 * 60 * 60 * 1000);\nitem.json.smsReminderAt = reminder.toISOString();\nreturn [item];"
+      }
+    },
+    {
+      "id": "ScheduleEmailReminder",
+      "name": "Schedule Email Reminder (2h)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1940, 260],
+      "parameters": {
+        "language": "JavaScript",
+        "code": "const item = items[0];\nconst date = new Date(item.json.datetime);\nconst reminder = new Date(date.getTime() - 2 * 60 * 60 * 1000);\nitem.json.emailReminderAt = reminder.toISOString();\nreturn [item];"
+      }
+    },
+    {
+      "id": "QueueReminders",
+      "name": "Queue Reminders (n8n Cron or External)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2220, 210],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.REMINDER_SERVICE_URL}}/schedule",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  appointment_id: $json.appointmentId,\n  client_phone: $json.clientPhone,\n  client_email: $json.clientEmail,\n  sms_at: $json.smsReminderAt,\n  email_at: $json.emailReminderAt\n} }}"
+      }
+    },
+    {
+      "id": "UpdateCRMAppointment",
+      "name": "Update CRM with Appointment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2500, 210],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.CRM_BASE_URL}}/appointments",
+        "authentication": "predefinedCredentialType",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  appointment_id: $json.appointmentId,\n  client_name: $json.clientName,\n  datetime: $json.datetime,\n  case_type: $json.caseType,\n  lawyer_id: $json.lawyerId\n} }}"
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "crmAuth"
+        }
+      }
+    },
+    {
+      "id": "AddLawyerTask",
+      "name": "Add Lawyer Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2780, 210],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.CRM_BASE_URL}}/tasks",
+        "authentication": "predefinedCredentialType",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  lawyer_id: $json.lawyerId,\n  title: `Prepare for consultation with ${$json.clientName}`,\n  due_date: $json.datetime,\n  related_appointment_id: $json.appointmentId\n} }}"
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "crmAuth"
+        }
+      }
+    },
+    {
+      "id": "ErrorNotifier",
+      "name": "Error Notifier (Slack)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1380, 440],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SLACK_ERROR_WEBHOOK_URL}}",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  text: `AttorneyAI appointment workflow failed: ${JSON.stringify($json)}`\n} }}"
+      }
+    }
+  ],
+  "connections": {
+    "VAPI Appointment Webhook": {
+      "main": [
+        [
+          {
+            "node": "Set Appointment Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Appointment Data": {
+      "main": [
+        [
+          {
+            "node": "Check Calendar Conflicts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Calendar Conflicts": {
+      "main": [
+        [
+          {
+            "node": "IF No Conflict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF No Conflict": {
+      "main": [
+        [
+          {
+            "node": "Create Calendar Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Calendar Event": {
+      "main": [
+        [
+          {
+            "node": "Send Confirmation SMS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Confirmation Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Confirmation SMS": {
+      "main": [
+        [
+          {
+            "node": "Schedule SMS Reminder (24h)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Confirmation Email": {
+      "main": [
+        [
+          {
+            "node": "Schedule Email Reminder (2h)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule SMS Reminder (24h)": {
+      "main": [
+        [
+          {
+            "node": "Queue Reminders (n8n Cron or External)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Email Reminder (2h)": {
+      "main": [
+        [
+          {
+            "node": "Queue Reminders (n8n Cron or External)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Reminders (n8n Cron or External)": {
+      "main": [
+        [
+          {
+            "node": "Update CRM with Appointment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update CRM with Appointment": {
+      "main": [
+        [
+          {
+            "node": "Add Lawyer Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
+

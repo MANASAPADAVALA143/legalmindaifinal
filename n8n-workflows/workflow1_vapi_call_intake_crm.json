@@ -1,0 +1,348 @@
+{
+  "name": "AttorneyAI - Workflow 1 - VAPI Call Intake to CRM",
+  "nodes": [
+    {
+      "id": "Webhook",
+      "name": "VAPI Call Ended Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [260, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "attorneyai/call-intake",
+        "responseMode": "onReceived",
+        "responseData": "default",
+        "options": {
+          "binaryData": false
+        }
+      }
+    },
+    {
+      "id": "SetCallData",
+      "name": "Set Call Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [540, 300],
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "string": [
+            { "name": "callId", "value": "={{$json[\"call_id\"] || $json[\"id\"]}}" },
+            { "name": "clientName", "value": "={{$json[\"client\"]?.name || $json[\"caller_name\"]}}" },
+            { "name": "clientPhone", "value": "={{$json[\"client\"]?.phone || $json[\"caller_number\"]}}" },
+            { "name": "clientEmail", "value": "={{$json[\"client\"]?.email || \"\"}}" },
+            { "name": "caseType", "value": "={{$json[\"case_type\"] || $json[\"tags\"]?.case_type || \"unknown\"}}" },
+            { "name": "practiceArea", "value": "={{$json[\"practice_area\"] || $json[\"tags\"]?.practice_area || \"unspecified\"}}" }
+          ],
+          "text": [
+            { "name": "transcript", "value": "={{$json[\"transcript_text\"] || \"\"}}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "NormalizeClientKey",
+      "name": "Normalize Client Lookup Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [820, 300],
+      "parameters": {
+        "language": "JavaScript",
+        "code": "const item = items[0];\nconst phone = (item.json.clientPhone || '').replace(/\\D/g, '');\nitem.json.lookupKey = item.json.clientEmail || phone;\nreturn [item];"
+      }
+    },
+    {
+      "id": "CheckExistingClient",
+      "name": "Check Existing Client in CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1100, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.CRM_BASE_URL}}/contacts",
+        "authentication": "predefinedCredentialType",
+        "sendQuery": true,
+        "queryParametersUi": {
+          "parameter": [
+            { "name": "lookup", "value": "={{$json[\"lookupKey\"]}}" }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "crmAuth"
+        }
+      }
+    },
+    {
+      "id": "IfClientExists",
+      "name": "IF Client Exists",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1380, 300],
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json[\"total\"] || $json[\"count\"] || 0}}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "CreateClient",
+      "name": "Create Client in CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1660, 180],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.CRM_BASE_URL}}/contacts",
+        "authentication": "predefinedCredentialType",
+        "jsonParameters": true,
+        "options": {
+          "timeout": 30000
+        },
+        "bodyParametersJson": "={{ { name: $json.clientName, phone: $json.clientPhone, email: $json.clientEmail } }}"
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "crmAuth"
+        }
+      }
+    },
+    {
+      "id": "UseExistingClient",
+      "name": "Use Existing Client",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [1660, 420],
+      "parameters": {
+        "keepOnlySet": false,
+        "values": {
+          "string": [
+            { "name": "clientId", "value": "={{$json[\"data\"]?.[0]?.id || $json[\"results\"]?.[0]?.id}}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "MergeClientId",
+      "name": "Merge Client ID",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [1940, 300],
+      "parameters": {
+        "mode": "passThrough",
+        "join": "combine"
+      }
+    },
+    {
+      "id": "CreateCase",
+      "name": "Create Case/Matter",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2220, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.CRM_BASE_URL}}/matters",
+        "authentication": "predefinedCredentialType",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  client_id: $json.clientId,\n  title: `New ${$json.caseType} matter from AttorneyAI`,\n  description: $json.transcript,\n  practice_area: $json.practiceArea\n} }}"
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "crmAuth"
+        }
+      }
+    },
+    {
+      "id": "AssignLawyer",
+      "name": "Assign Lawyer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2500, 300],
+      "parameters": {
+        "language": "JavaScript",
+        "code": "const item = items[0];\n// Example: simple mapping by practice area, can be replaced with API call.\nconst map = JSON.parse($env.ATTORNEYAI_PRACTICE_AREA_ROUTING || '{}');\nconst pa = (item.json.practiceArea || '').toLowerCase();\nitem.json.lawyerId = map[pa] || map['default'] || null;\nreturn [item];"
+      }
+    },
+    {
+      "id": "NotifySlack",
+      "name": "Notify Lawyer (Slack)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2780, 240],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SLACK_WEBHOOK_URL}}",
+        "jsonParameters": true,
+        "options": {},
+        "bodyParametersJson": "={{ {\n  text: `New intake from AttorneyAI for ${$json.practiceArea}: ${$json.clientName} (${ $json.clientPhone }). Matter created in CRM.`,\n} }}"
+      }
+    },
+    {
+      "id": "LogToPostgres",
+      "name": "Log to PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [2780, 360],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO call_intake_log (call_id, client_name, client_phone, practice_area, case_type, created_at)\nVALUES ({{$json.callId}}, {{$json.clientName}}, {{$json.clientPhone}}, {{$json.practiceArea}}, {{$json.caseType}}, NOW());"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "postgresLogging"
+        }
+      }
+    },
+    {
+      "id": "ErrorNotifier",
+      "name": "Error Notifier (Slack)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2220, 540],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SLACK_ERROR_WEBHOOK_URL}}",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  text: `AttorneyAI CRM intake workflow failed: ${JSON.stringify($json)}`\n} }}"
+      }
+    }
+  ],
+  "connections": {
+    "VAPI Call Ended Webhook": {
+      "main": [
+        [
+          {
+            "node": "Set Call Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Call Data": {
+      "main": [
+        [
+          {
+            "node": "Normalize Client Lookup Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Client Lookup Key": {
+      "main": [
+        [
+          {
+            "node": "Check Existing Client in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Existing Client in CRM": {
+      "main": [
+        [
+          {
+            "node": "IF Client Exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Client Exists": {
+      "main": [
+        [
+          {
+            "node": "Create Client in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Use Existing Client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Client in CRM": {
+      "main": [
+        [
+          {
+            "node": "Merge Client ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use Existing Client": {
+      "main": [
+        [
+          {
+            "node": "Merge Client ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Client ID": {
+      "main": [
+        [
+          {
+            "node": "Create Case/Matter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Case/Matter": {
+      "main": [
+        [
+          {
+            "node": "Assign Lawyer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assign Lawyer": {
+      "main": [
+        [
+          {
+            "node": "Notify Lawyer (Slack)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log to PostgreSQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
+

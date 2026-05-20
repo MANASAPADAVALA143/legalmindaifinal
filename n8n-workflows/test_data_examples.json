@@ -1,0 +1,44 @@
+{
+  "workflow1_call_intake": {
+    "call_id": "call_123",
+    "caller_name": "Rahul Verma",
+    "caller_number": "+919876543210",
+    "client": {
+      "name": "Rahul Verma",
+      "phone": "+919876543210",
+      "email": "rahul@example.com"
+    },
+    "case_type": "family law",
+    "practice_area": "Family Law",
+    "transcript_text": "I need help with a divorce and child custody case in Delhi."
+  },
+  "workflow2_appointment": {
+    "appointment_id": 42,
+    "client_name": "Anita Sharma",
+    "client_phone": "+919812345678",
+    "client_email": "anita@example.com",
+    "case_type": "criminal law",
+    "lawyer_id": 102,
+    "datetime": "2026-02-15T10:30:00+05:30"
+  },
+  "workflow3_doc_collection": {
+    "case_id": "matter_789",
+    "client_name": "Sanjay Gupta",
+    "client_email": "sanjay@example.com",
+    "client_phone": "+919700000000",
+    "case_type": "family law",
+    "lawyer_id": 101
+  },
+  "workflow3_doc_uploaded": {
+    "case_id": "matter_789",
+    "file_url": "https://s3.amazonaws.com/bucket/matter_789/document1.pdf",
+    "client_phone": "+919700000000"
+  },
+  "workflow4_lead_scoring": {
+    "call_id": "call_987",
+    "caller_number": "+919812300000",
+    "client_email": "lead@example.com",
+    "transcript_text": "I was in a serious car accident with major injuries and significant medical bills, and the other driver was drunk."
+  }
+}
+

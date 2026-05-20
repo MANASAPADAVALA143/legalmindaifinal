@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { Routes, Route, Navigate } from 'react-router-dom';
 import {
   Scale,
   Mic,
@@ -21,15 +22,41 @@ import {
   Target,
   Play,
   ArrowUp,
+  DollarSign,
 } from 'lucide-react';
+import { demoQuery } from './services/api';
+import type { DemoCitation, DemoQueryResponse } from './types/api';
+import { ProtectedRoute } from './components/ProtectedRoute';
+import { LegalAnalysisDisplay } from './components/LegalAnalysis';
+import Login from './pages/Login';
+import Signup from './pages/Signup';
+import Dashboard from './pages/Dashboard';
+import Settings from './pages/Settings';
+import Pricing from './pages/Pricing';
+import VoiceIntakeLayout from './pages/voice-intake/VoiceIntakeLayout';
+import VoiceIntakePage from './pages/voice-intake/VoiceIntakePage';
+import VoiceIntakeAnalytics from './pages/voice-intake/VoiceIntakeAnalytics';
+import ContractReview from './pages/ContractReview';
 
-function App() {
+type SpeechRecognitionCtor = NonNullable<Window['SpeechRecognition'] | Window['webkitSpeechRecognition']>;
+
+function LandingPage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeDemo, setActiveDemo] = useState<number | null>(null);
+  const [demoResult, setDemoResult] = useState<DemoQueryResponse | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
+  const [demoCitations, setDemoCitations] = useState<DemoCitation[]>([]);
+  const [isListening, setIsListening] = useState(false);
+  const [voiceSupported, setVoiceSupported] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceTranscript, setVoiceTranscript] = useState('');
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [visibleSections, setVisibleSections] = useState<Set<string>>(new Set());
+  const [demoJurisdiction, setDemoJurisdiction] = useState<'us' | 'in'>('us');
+  const recognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -40,6 +67,86 @@ function App() {
     window.addEventListener('scroll', handleScroll);
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
+
+  useEffect(() => {
+    // Web Speech API setup (guarded for SSR)
+    if (typeof window === 'undefined') return;
+    const SpeechRecognition: SpeechRecognitionCtor | undefined =
+      window.SpeechRecognition ?? window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setVoiceSupported(false);
+      return;
+    }
+    setVoiceSupported(true);
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'en-IN';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+
+    recognition.onresult = (event) => {
+      const transcript = Array.from(event.results as ArrayLike<SpeechRecognitionResult>)
+        .map((result) => result[0]?.transcript ?? '')
+        .join(' ');
+      setVoiceTranscript(transcript);
+    };
+
+    recognition.onerror = () => {
+      setIsListening(false);
+      setVoiceError('Could not access microphone. Please check browser permissions.');
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognitionRef.current = recognition;
+  }, []);
+
+  const runDemoQuery = async (query: string) => {
+    setDemoError(null);
+    setVoiceError(null);
+    setDemoLoading(true);
+    setDemoResult(null);
+    setDemoCitations([]);
+    try {
+      const result = await demoQuery(query, demoJurisdiction);
+      setDemoResult(result);
+      const rawCitations = result.citations ?? [];
+      setDemoCitations(
+        rawCitations.map((c) => (typeof c === 'string' ? { caseName: c } : c))
+      );
+    } catch (err: unknown) {
+      setDemoError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+    } finally {
+      setDemoLoading(false);
+    }
+  };
+
+  const handleDemoClick = (index: number) => {
+    setActiveDemo(index);
+    void runDemoQuery(demoQueries[index].query);
+  };
+
+  const handleTryAnother = () => {
+    setActiveDemo(null);
+    setDemoResult(null);
+    setDemoCitations([]);
+    setDemoError(null);
+    setVoiceTranscript('');
+  };
+
+  const toggleListening = () => {
+    if (!voiceSupported || !recognitionRef.current) return;
+    setVoiceError(null);
+    if (isListening) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+    } else {
+      setVoiceTranscript('');
+      setIsListening(true);
+      recognitionRef.current.start();
+    }
+  };
 
   useEffect(() => {
     const observer = new IntersectionObserver(
@@ -64,23 +171,39 @@ function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const demoQueries = [
+  const demoQueriesUS = [
+    {
+      query: 'Client slipped on wet floor in grocery store. Can we sue for premises liability?',
+      response: 'Analyzing premises liability case...',
+    },
+    {
+      query: 'What are the requirements for a valid contract in Texas?',
+      response: 'Analyzing contract law requirements...',
+    },
+    {
+      query: 'Can we get punitive damages in a personal injury case?',
+      response: 'Analyzing punitive damages eligibility...',
+    },
+  ];
+
+  const demoQueriesIndia = [
     {
       query: 'Find cases related to Section 498A IPC',
       response:
         'Found 847 relevant cases. Key judgment: Sushil Kumar Sharma v. Union of India (2005) established guidelines to prevent misuse...',
     },
     {
-      query: 'Summarize landmark privacy judgments',
-      response:
-        'Justice K.S. Puttaswamy v. Union of India (2017) - 9-judge bench declared privacy as fundamental right under Article 21...',
+      query: 'Can we get anticipatory bail for Section 302 IPC?',
+      response: 'Analyzing anticipatory bail eligibility...',
     },
     {
-      query: 'What is the current law on cryptocurrency?',
+      query: 'What is the current law on cryptocurrency in India?',
       response:
         'Post Internet and Mobile Association of India v. RBI (2020), crypto trading is legal. However, regulatory framework is evolving...',
     },
   ];
+
+  const demoQueries = demoJurisdiction === 'us' ? demoQueriesUS : demoQueriesIndia;
 
   const features = [
     {
@@ -90,13 +213,13 @@ function App() {
     },
     {
       icon: <BookOpen className="w-8 h-8" />,
-      title: 'Supreme Court Database',
-      description: 'Access indexed judgments from 1950-2024. Always up-to-date.',
+      title: 'Verified Case Law Database',
+      description: 'Access millions of verified court cases from US and India. Always up-to-date and real.',
     },
     {
       icon: <Globe className="w-8 h-8" />,
-      title: 'Bilingual Support',
-      description: 'Works in English and Hindi. Type or speak in your preferred language.',
+      title: 'Multi-Jurisdictional',
+      description: 'Works for US and India legal systems. Bilingual support (English/Hindi) for India market.',
     },
     {
       icon: <Zap className="w-8 h-8" />,
@@ -159,7 +282,7 @@ function App() {
       designation: 'Partner, Kumar & Associates',
       location: 'Mumbai',
       quote:
-        'The bilingual support and Supreme Court database coverage is exceptional. It has become an indispensable tool for my practice.',
+        'The multi-jurisdictional coverage and verified case database is exceptional. It has become an indispensable tool for my practice.',
       rating: 5,
     },
     {
@@ -176,12 +299,12 @@ function App() {
     {
       question: 'Is my data secure?',
       answer:
-        'Absolutely. We use end-to-end encryption for all data transfers. Your case information and queries are never stored or shared. We comply with Indian data protection regulations.',
+        'Absolutely. We use end-to-end encryption for all data transfers. Your case information and queries are never stored or shared. We comply with international data protection regulations including GDPR and local privacy laws.',
     },
     {
       question: 'Which courts are covered?',
       answer:
-        'Currently, we cover all Supreme Court of India judgments from 1950-2024, with over 10,000 cases indexed. We are expanding to High Courts and major tribunals soon.',
+        'We cover multiple jurisdictions: US Federal and State courts (4+ million cases via CourtListener), and India Supreme Court + High Courts. All cases are verified and real-time updated.',
     },
     {
       question: 'Can I upload my own documents?',
@@ -189,9 +312,9 @@ function App() {
         'Yes! You can upload contracts, judgments, or any legal documents in PDF format. Our AI will analyze them and provide summaries, key points, and relevant case citations.',
     },
     {
-      question: 'Do you support Hindi language?',
+      question: 'Do you support multiple languages?',
       answer:
-        'Yes, LegalMind AI supports both English and Hindi. You can type or speak your queries in either language, and get accurate results with proper legal terminology.',
+        'Yes! For India market, we support both English and Hindi. You can type or speak your queries in either language. US market uses English with legal terminology.',
     },
     {
       question: 'How accurate is the AI?',
@@ -332,26 +455,36 @@ function App() {
           <div className="grid lg:grid-cols-2 gap-12 items-center">
             <div className={`space-y-8 ${visibleSections.has('hero') ? 'animate-fade-in-up' : 'opacity-0'}`}>
               <div className="inline-block bg-[#F6C445] bg-opacity-20 border border-[#F6C445] rounded-full px-4 py-2">
-                <span className="text-[#F6C445] text-sm font-semibold">✨ Trusted by 500+ Lawyers</span>
+                <span className="text-[#F6C445] text-sm font-semibold">✨ Trusted by 500+ Legal Professionals</span>
               </div>
 
               <h1 className="text-5xl md:text-6xl lg:text-7xl font-bold text-white leading-tight">
                 AI Legal Research Assistant for{' '}
-                <span className="text-[#F6C445]">Indian Advocates</span>
+                <span className="text-[#F6C445]">Legal Professionals</span>
               </h1>
 
               <p className="text-xl text-gray-300 leading-relaxed">
-                Search 10,000+ Supreme Court judgments in seconds. Voice-enabled. Bilingual.
+                Search millions of verified court cases in seconds. Voice-enabled. Multi-jurisdictional.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-4">
-                <button className="bg-[#F6C445] text-[#0A2540] px-8 py-4 rounded-lg font-bold text-lg hover:bg-[#f5d068] transition-all transform hover:scale-105 shadow-lg flex items-center justify-center gap-2 group">
-                  Try Demo
-                  <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+                <button
+                  onClick={() => {
+                    window.location.href = '/signup';
+                  }}
+                  className="px-8 py-3 bg-amber-400 text-slate-900 rounded-lg font-semibold hover:bg-amber-300 transition-all transform hover:scale-105 shadow-lg flex items-center justify-center gap-2"
+                >
+                  Start Free Trial
+                  <ArrowRight className="w-5 h-5" />
                 </button>
-                <button className="border-2 border-white text-white px-8 py-4 rounded-lg font-bold text-lg hover:bg-white hover:text-[#0A2540] transition-all transform hover:scale-105 flex items-center justify-center gap-2">
+                <button
+                  onClick={() => {
+                    window.location.href = '/login';
+                  }}
+                  className="px-8 py-3 border border-slate-700 text-slate-50 rounded-lg font-semibold hover:bg-slate-800 transition-all flex items-center justify-center gap-2"
+                >
                   <Play className="w-5 h-5" />
-                  Watch Video
+                  Sign In
                 </button>
               </div>
 
@@ -465,16 +598,53 @@ function App() {
           <div className={`text-center mb-16 ${visibleSections.has('demo') ? 'animate-fade-in-up' : 'opacity-0'}`}>
             <h2 className="text-4xl md:text-5xl font-bold text-[#0A2540] mb-4">Try Interactive Demo</h2>
             <p className="text-xl text-gray-600 max-w-2xl mx-auto">
-              Click on a sample query to see LegalMind AI in action
+              Click on a sample query or use your voice to see LegalMind AI in action
             </p>
           </div>
 
           <div className="max-w-4xl mx-auto">
-            <div className="grid md:grid-cols-3 gap-4 mb-8">
+            {/* Market Selector */}
+            <div className="flex justify-center mb-8">
+              <div className="inline-flex items-center gap-2 bg-white p-1 rounded-lg shadow-md border border-slate-200">
+                <button
+                  onClick={() => {
+                    setDemoJurisdiction('us');
+                    setActiveDemo(null);
+                    setDemoResult(null);
+                  }}
+                  className={`px-6 py-2 rounded-md font-medium transition-all flex items-center gap-2 ${
+                    demoJurisdiction === 'us'
+                      ? 'bg-amber-400 text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <DollarSign className="w-4 h-4" />
+                  US Market
+                </button>
+                <button
+                  onClick={() => {
+                    setDemoJurisdiction('in');
+                    setActiveDemo(null);
+                    setDemoResult(null);
+                  }}
+                  className={`px-6 py-2 rounded-md font-medium transition-all flex items-center gap-2 ${
+                    demoJurisdiction === 'in'
+                      ? 'bg-amber-400 text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Globe className="w-4 h-4" />
+                  India Market
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
+              <div className="grid md:grid-cols-3 gap-4 flex-1">
               {demoQueries.map((demo, index) => (
                 <button
                   key={index}
-                  onClick={() => setActiveDemo(index)}
+                    onClick={() => handleDemoClick(index)}
                   className={`p-4 rounded-lg border-2 transition-all text-left ${
                     activeDemo === index
                       ? 'border-[#F6C445] bg-[#F6C445] bg-opacity-10'
@@ -486,35 +656,193 @@ function App() {
               ))}
             </div>
 
-            {activeDemo !== null && (
-              <div className="bg-gradient-to-br from-[#0A2540] to-[#1a3a5a] rounded-2xl p-8 shadow-2xl animate-fade-in">
-                <div className="space-y-6">
-                  <div className="flex items-start gap-4">
-                    <div className="w-10 h-10 rounded-full bg-[#F6C445] flex items-center justify-center text-[#0A2540] font-bold flex-shrink-0">
-                      U
-                    </div>
-                    <div className="bg-white bg-opacity-10 rounded-lg p-4 flex-1">
-                      <p className="text-white">{demoQueries[activeDemo].query}</p>
-                    </div>
-                  </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={toggleListening}
+                  disabled={!voiceSupported}
+                  className={`flex items-center gap-2 px-4 py-3 rounded-lg border-2 text-sm font-semibold transition-all ${
+                    isListening
+                      ? 'border-red-500 text-red-500 bg-red-50'
+                      : 'border-[#F6C445] text-[#0A2540] bg-[#F6C445] bg-opacity-10 hover:bg-opacity-20'
+                  } disabled:opacity-50 disabled:cursor-not-allowed`}
+                >
+                  <Mic className="w-4 h-4" />
+                  {isListening ? 'Listening…' : 'Speak your query'}
+                </button>
+                <div className="hidden sm:flex items-center gap-1">
+                  <span className="w-1.5 h-5 rounded-full bg-[#F6C445] animate-pulse" />
+                  <span
+                    className={`w-1.5 h-5 rounded-full bg-[#F6C445] transition-all ${
+                      isListening ? 'animate-pulse delay-150' : 'opacity-30'
+                    }`}
+                  />
+                  <span
+                    className={`w-1.5 h-5 rounded-full bg-[#F6C445] transition-all ${
+                      isListening ? 'animate-pulse delay-300' : 'opacity-20'
+                    }`}
+                  />
+                </div>
+              </div>
+            </div>
 
-                  <div className="flex items-start gap-4">
-                    <Scale className="w-10 h-10 text-[#F6C445] flex-shrink-0" />
-                    <div className="bg-[#F6C445] bg-opacity-20 border border-[#F6C445] rounded-lg p-4 flex-1">
-                      <p className="text-white mb-3">{demoQueries[activeDemo].response}</p>
-                      <div className="flex items-center gap-2 text-sm text-[#F6C445]">
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>Response time: 1.8 seconds</span>
+            {voiceError && (
+              <div className="mb-4 bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3 text-sm">
+                {voiceError}
+              </div>
+            )}
+
+            {voiceTranscript && (
+              <div className="mb-4 bg-gray-50 border border-dashed border-gray-200 rounded-lg p-3 text-xs text-gray-600">
+                <span className="font-semibold text-[#0A2540]">You said:</span>{' '}
+                <span>{voiceTranscript}</span>
+                {!demoLoading && (
+                  <button
+                    type="button"
+                    onClick={() => runDemoQuery(voiceTranscript)}
+                    className="ml-2 text-[#0A2540] font-semibold underline underline-offset-2"
+                  >
+                    Ask LegalMind
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="min-h-[180px]">
+              {demoLoading && (
+                <div className="bg-gradient-to-br from-[#0A2540] to-[#1a3a5a] rounded-2xl p-8 shadow-2xl animate-fade-in">
+                  <div className="space-y-6 animate-pulse">
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-full bg-[#F6C445] opacity-60" />
+                      <div className="bg-white bg-opacity-10 rounded-lg p-4 flex-1">
+                        <div className="h-4 bg-gray-500 bg-opacity-40 rounded w-3/4 mb-2" />
+                        <div className="h-4 bg-gray-500 bg-opacity-30 rounded w-1/2" />
+                      </div>
+                    </div>
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-full bg-[#F6C445] opacity-60" />
+                      <div className="bg-[#F6C445] bg-opacity-20 border border-[#F6C445] rounded-lg p-4 flex-1">
+                        <div className="h-4 bg-[#F6C445] bg-opacity-40 rounded w-full mb-2" />
+                        <div className="h-4 bg-[#F6C445] bg-opacity-30 rounded w-4/5" />
                       </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="text-center mt-8">
-              <button className="bg-[#F6C445] text-[#0A2540] px-8 py-4 rounded-lg font-bold text-lg hover:bg-[#f5d068] transition-all transform hover:scale-105 shadow-lg">
+              {!demoLoading && demoError && (
+                <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 text-sm animate-fade-in">
+                  <p className="font-semibold mb-1">Something went wrong</p>
+                  <p>{demoError}</p>
+                </div>
+              )}
+
+              {!demoLoading && !demoError && demoResult && (
+                <div className="bg-white rounded-2xl p-8 shadow-2xl animate-fade-in border border-slate-200">
+                  {/* Show rationalisation if available, otherwise fallback to old format */}
+                  {demoResult.conclusion ? (
+                    <LegalAnalysisDisplay
+                      analysis={{
+                        query: demoResult.query,
+                        conclusion: demoResult.conclusion,
+                        confidence: demoResult.confidence ?? 0,
+                        reasoning: demoResult.reasoning ?? [],
+                        strategy: demoResult.strategy ?? [],
+                        risks: demoResult.risks ?? [],
+                        citations: Array.isArray(demoResult.citations)
+                          ? demoResult.citations.map((c) =>
+                              typeof c === 'string' ? c : c.caseName || ''
+                            )
+                          : [],
+                        raw_analysis: demoResult.raw_analysis,
+                        jurisdiction: demoResult.jurisdiction ?? 'us',
+                        database_source: demoResult.database_source,
+                        verified_cases: demoResult.verified_cases,
+                        citation_urls: demoResult.citation_urls,
+                      }}
+                    />
+                  ) : (
+                    <div className="space-y-6">
+                      <div className="flex items-start gap-4">
+                        <div className="w-10 h-10 rounded-full bg-[#F6C445] flex items-center justify-center text-[#0A2540] font-bold flex-shrink-0">
+                          U
+                        </div>
+                        <div className="bg-slate-50 rounded-lg p-4 flex-1">
+                          <p className="text-slate-900">{demoResult.query}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-start gap-4">
+                        <Scale className="w-10 h-10 text-[#F6C445] flex-shrink-0" />
+                        <div className="bg-[#F6C445] bg-opacity-10 border border-[#F6C445] rounded-lg p-4 flex-1">
+                          <p className="text-slate-900 mb-3">{demoResult.answer ?? demoResult.response}</p>
+
+                          {demoCitations.length > 0 && (
+                            <div className="mt-3 space-y-2">
+                              <p className="text-xs uppercase tracking-wide text-[#0A2540] font-semibold">
+                                Key citations
+                              </p>
+                              <ul className="space-y-1 text-sm text-slate-700 bg-white rounded-lg p-3">
+                                {demoCitations.slice(0, 3).map((c, idx) => (
+                                  <li key={`${c.caseName}-${idx}`} className="flex flex-col">
+                                    <span className="font-semibold">{c.caseName}</span>
+                                    {c.citation && (
+                                      <span className="text-xs text-slate-600 opacity-80">{c.citation}</span>
+                                    )}
+                                    {c.excerpt && (
+                                      <span className="text-xs text-slate-600 opacity-80 mt-1 line-clamp-2">
+                                        "{c.excerpt}"
+                                      </span>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-4 text-sm text-[#0A2540] mt-4">
+                            <div className="flex items-center gap-2">
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>
+                                Response time:{' '}
+                                {demoResult.responseTimeMs
+                                  ? `${(demoResult.responseTimeMs / 1000).toFixed(2)} seconds`
+                                  : '—'}
+                              </span>
+                            </div>
+                            {typeof demoResult.confidence === 'number' && (
+                              <div className="flex items-center gap-2">
+                                <BarChart3 className="w-4 h-4" />
+                                <span>Confidence: {(demoResult.confidence * 100).toFixed(0)}%</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row justify-center gap-4 mt-8">
+              <button
+                type="button"
+                onClick={() => {
+                  const defaultQuery = demoQueries[0]?.query ?? 'Find cases related to Section 498A IPC';
+                  setActiveDemo(0);
+                  void runDemoQuery(defaultQuery);
+                }}
+                className="bg-[#F6C445] text-[#0A2540] px-8 py-4 rounded-lg font-bold text-lg hover:bg-[#f5d068] transition-all transform hover:scale-105 shadow-lg"
+              >
                 Try It Yourself
+              </button>
+              <button
+                type="button"
+                onClick={handleTryAnother}
+                className="border-2 border-[#0A2540] text-[#0A2540] px-8 py-4 rounded-lg font-semibold hover:bg-[#0A2540] hover:text-white transition-all"
+              >
+                Try another query
               </button>
             </div>
           </div>
@@ -545,7 +873,7 @@ function App() {
                 {
                   icon: <Search className="w-12 h-12" />,
                   title: 'AI Searches Legal Database',
-                  description: 'Our advanced AI scans through 10,000+ Supreme Court judgments using semantic search technology.',
+                  description: 'Our advanced AI scans through millions of verified court cases using semantic search technology.',
                 },
                 {
                   icon: <FileCheck className="w-12 h-12" />,
@@ -653,7 +981,7 @@ function App() {
           >
             <h2 className="text-4xl md:text-5xl font-bold text-[#0A2540] mb-4">What Legal Professionals Say</h2>
             <p className="text-xl text-gray-600 max-w-2xl mx-auto">
-              Join hundreds of satisfied lawyers across India
+              Join hundreds of satisfied legal professionals worldwide
             </p>
           </div>
 
@@ -742,7 +1070,7 @@ function App() {
               Ready to Transform Your Legal Research?
             </h2>
             <p className="text-xl text-gray-300 max-w-2xl mx-auto mb-12">
-              Join 500+ lawyers who are already saving hours every day with LegalMind AI
+              Join 500+ legal professionals who are already saving hours every day with LegalMind AI
             </p>
 
             <button className="bg-[#F6C445] text-[#0A2540] px-12 py-5 rounded-lg font-bold text-xl hover:bg-[#f5d068] transition-all transform hover:scale-105 shadow-2xl inline-flex items-center gap-3 group">
@@ -764,7 +1092,7 @@ function App() {
                 <span className="text-xl font-bold">LegalMind AI</span>
               </div>
               <p className="text-gray-400 text-sm">
-                Empowering Indian lawyers with AI-powered legal research tools for faster, smarter case preparation.
+                Empowering legal professionals worldwide with AI-powered legal research tools for faster, smarter case preparation.
               </p>
             </div>
 
@@ -879,6 +1207,32 @@ function App() {
         </button>
       )}
     </div>
+  );
+}
+
+function App() {
+  return (
+    <Routes>
+      {/* Public routes */}
+      <Route path="/" element={<LandingPage />} />
+      <Route path="/login" element={<Login />} />
+      <Route path="/signup" element={<Signup />} />
+      <Route path="/pricing" element={<Pricing />} />
+
+      {/* Protected routes */}
+      <Route element={<ProtectedRoute />}>
+        <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/settings" element={<Settings />} />
+        <Route path="/voice-intake" element={<VoiceIntakeLayout />}>
+          <Route index element={<VoiceIntakePage />} />
+          <Route path="analytics" element={<VoiceIntakeAnalytics />} />
+        </Route>
+        <Route path="/contract-review" element={<ContractReview />} />
+      </Route>
+
+      {/* Catch-all redirect */}
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   );
 }
 

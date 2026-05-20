@@ -1,0 +1,194 @@
+{
+  "name": "LegalMind — Legal post-call (downstream of FastAPI)",
+  "nodes": [
+    {
+      "id": "WebhookLegal",
+      "name": "Receive Legal Intake",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 420],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "legal-intake-complete",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "ParseRoute",
+      "name": "Parse and Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 420],
+      "parameters": {
+        "language": "JavaScript",
+        "code": "const p = items[0].json;\nconst score = Number(p.qualification_score || 0);\nconst sd = p.structured_intake_data || {};\nconst isHot = score >= 70 || sd.in_custody === true || sd.court_date_within_72hrs === true;\nconst st = String(p.lead_status || '').toLowerCase();\nlet route = 'other';\nif (isHot || st.includes('hot')) route = 'hot';\nelse if (st.includes('book') || p.consult_booked) route = 'booked';\nelse if (st.includes('refer')) route = 'referred';\nelse if (st.includes('non')) route = 'non_fit';\nelse if (st.includes('qual') || score >= 40) route = 'qualified';\nconst docs = Array.isArray(p.documents_requested) ? p.documents_requested : [];\nlet smsBody = 'Hi '+(p.caller_name||'there')+', thank you for calling. We have received your message.';\nif (route === 'hot') smsBody = 'Hi '+(p.caller_name||'there')+', thank you for calling. An attorney will call you back within the hour. Urgent: call your local emergency line if this is a safety emergency.';\nelse if (route === 'qualified') smsBody = 'Hi '+(p.caller_name||'there')+', thank you for calling. An attorney will reach out within 24 hours.';\nitems[0].json = {\n  ...p,\n  route,\n  is_hot: isHot,\n  needs_documents: docs.length > 0,\n  has_judge_intel: Boolean(p.judge_intelligence),\n  sms_body: smsBody,\n  slack_summary: ['Legal intake complete','Route: '+route,'Name: '+(p.caller_name||''),'Phone: '+(p.caller_phone||''),'Practice: '+(p.practice_area||''),'Score: '+score,'After hours: '+p.is_after_hours,'Supabase id: '+(p.supabase_lead_id||'')].join(String.fromCharCode(10))\n};\nreturn items;"
+      }
+    },
+    {
+      "id": "AirtableLead",
+      "name": "Airtable Create Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [780, 420],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.airtable.com/v0/{{$env.AIRTABLE_BASE_ID_LEGAL}}/Leads",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{$env.AIRTABLE_TOKEN}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ fields: { Name: $json.caller_name, Phone: $json.caller_phone, \"Practice Area\": $json.practice_area, \"Qualification Score\": $json.qualification_score, Status: $json.lead_status, \"Consult DateTime\": $json.consult_datetime, \"After Hours\": $json.is_after_hours, \"Case Brief\": String($json.case_research_brief || '').slice(0,500), \"Has Judge Intel\": $json.has_judge_intel, \"Supabase Lead ID\": String($json.supabase_lead_id || ''), Route: $json.route } }) }}"
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "SlackNotify",
+      "name": "Slack Notify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1060, 420],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SLACK_WEBHOOK_URL}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.slack_summary }) }}"
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "TwilioCaller",
+      "name": "Twilio SMS Caller",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 420],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/{{$env.TWILIO_ACCOUNT_SID}}/Messages.json",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            { "name": "To", "value": "={{$json.caller_phone}}" },
+            { "name": "From", "value": "={{$env.TWILIO_FROM_NUMBER}}" },
+            { "name": "Body", "value": "={{$json.sms_body}}" }
+          ]
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "DocSms",
+      "name": "Twilio Document Chase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 600],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.twilio.com/2010-04-01/Accounts/{{$env.TWILIO_ACCOUNT_SID}}/Messages.json",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            { "name": "To", "value": "={{$json.caller_phone}}" },
+            { "name": "From", "value": "={{$env.TWILIO_FROM_NUMBER}}" },
+            {
+              "name": "Body",
+              "value": "=Hi {{$json.caller_name}}, please send requested documents to docs@{{$env.FIRM_DOMAIN}} for your file."
+            }
+          ]
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "IfDocs",
+      "name": "IF Documents",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1060, 600],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.needs_documents}}",
+              "value2": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "FinalSupabase",
+      "name": "Supabase Mark n8n Processed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1620, 420],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/leads?id=eq.{{$json.supabase_lead_id}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" },
+            { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" },
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Prefer", "value": "return=minimal" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ n8n_processed: true, n8n_processed_at: new Date().toISOString() }) }}"
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "StickyNote",
+      "name": "Setup Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [160, 120],
+      "parameters": {
+        "width": 420,
+        "height": 520,
+        "content": "## Legal post-call (runs AFTER FastAPI)\\n\\nFastAPI already: Supabase insert, `/api/legal/research`, judge profile, then POSTs this payload here.\\n\\n**This workflow:** Airtable row, Slack summary, Twilio SMS (copy varies by `route`), optional document SMS, single Supabase PATCH (`n8n_processed`).\\n\\n**Extend in n8n UI:** branch `referred` / `non_fit`, SendGrid, 24h Wait + outbound call, no-show timer, Airtable referral partner lookup.\\n\\n**Env:** `AIRTABLE_BASE_ID_LEGAL`, `AIRTABLE_TOKEN`, `TWILIO_ACCOUNT_SID`, `TWILIO_FROM_NUMBER` (+ Basic auth user/pass on Twilio nodes), `SLACK_WEBHOOK_URL`, `FIRM_NAME`, `EMERGENCY_PHONE`, `FIRM_DOMAIN`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`.\\n\\n**Twilio auth:** set HTTP Basic Auth credential on both Twilio nodes (Account SID / Auth Token).\\n\\n**Supabase:** add boolean `n8n_processed` + timestamptz `n8n_processed_at` on `leads` if missing."
+      }
+    }
+  ],
+  "connections": {
+    "Receive Legal Intake": {
+      "main": [[{ "node": "Parse and Route", "type": "main", "index": 0 }]]
+    },
+    "Parse and Route": {
+      "main": [[{ "node": "Airtable Create Lead", "type": "main", "index": 0 }]]
+    },
+    "Airtable Create Lead": {
+      "main": [[{ "node": "Slack Notify", "type": "main", "index": 0 }]]
+    },
+    "Slack Notify": {
+      "main": [[{ "node": "Twilio SMS Caller", "type": "main", "index": 0 }]]
+    },
+    "Twilio SMS Caller": {
+      "main": [[{ "node": "IF Documents", "type": "main", "index": 0 }]]
+    },
+    "IF Documents": {
+      "main": [
+        [{ "node": "Twilio Document Chase", "type": "main", "index": 0 }],
+        [{ "node": "Supabase Mark n8n Processed", "type": "main", "index": 0 }]
+      ]
+    },
+    "Twilio Document Chase": {
+      "main": [[{ "node": "Supabase Mark n8n Processed", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}

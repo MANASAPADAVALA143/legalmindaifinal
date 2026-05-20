@@ -1,0 +1,328 @@
+{
+  "name": "AttorneyAI - Workflow 3 - Document Collection",
+  "nodes": [
+    {
+      "id": "Webhook",
+      "name": "Case Qualified Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [260, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "attorneyai/doc-collection",
+        "responseMode": "onReceived",
+        "responseData": "default"
+      }
+    },
+    {
+      "id": "SetCaseData",
+      "name": "Set Case Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [540, 300],
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "string": [
+            { "name": "caseId", "value": "={{$json[\"case_id\"] || $json[\"matter_id\"]}}" },
+            { "name": "clientName", "value": "={{$json[\"client_name\"]}}" },
+            { "name": "clientEmail", "value": "={{$json[\"client_email\"]}}" },
+            { "name": "clientPhone", "value": "={{$json[\"client_phone\"]}}" },
+            { "name": "caseType", "value": "={{$json[\"case_type\"]}}" },
+            { "name": "lawyerId", "value": "={{$json[\"lawyer_id\"]}}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "DetermineRequiredDocs",
+      "name": "Determine Required Documents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [820, 300],
+      "parameters": {
+        "language": "JavaScript",
+        "code": "const item = items[0];\nconst map = JSON.parse($env.ATTORNEYAI_DOC_CHECKLIST || '{}');\nconst key = (item.json.caseType || '').toLowerCase();\nitem.json.requiredDocs = map[key] || map['default'] || [];\nreturn [item];"
+      }
+    },
+    {
+      "id": "GenerateUploadLink",
+      "name": "Generate Upload Link (S3 Presigned)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1100, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.DMS_PRESIGN_URL}}",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  case_id: $json.caseId,\n  client_email: $json.clientEmail,\n  required_docs: $json.requiredDocs\n} }}"
+      }
+    },
+    {
+      "id": "SendDocEmail",
+      "name": "Send Document Request Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1380, 260],
+      "parameters": {
+        "fromEmail": "={{$env.DOC_REQUEST_FROM_EMAIL}}",
+        "toEmail": "={{$json.clientEmail}}",
+        "subject": "={{`Documents needed for your ${$json.caseType} matter`}}",
+        "text": "={{`Dear ${$json.clientName},\\n\\nTo move forward with your ${$json.caseType} matter, we need the following documents:\\n\\n${($json.requiredDocs || []).map(d => '- ' + d).join('\\n')}\\n\\nPlease upload them securely using this link: ${$json.upload_url || $json.url}\\n\\nAll uploads are encrypted and handled according to our privacy policy.\\n\\nBest regards,\\n${$env.FIRM_NAME}`}}"
+      }
+    },
+    {
+      "id": "MonitorUploads",
+      "name": "Monitor Uploads (Webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [1660, 320],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "attorneyai/doc-uploaded",
+        "responseMode": "onReceived",
+        "responseData": "default"
+      }
+    },
+    {
+      "id": "VirusScan",
+      "name": "Virus Scan (ClamAV)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1940, 320],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.CLAMAV_SCAN_URL}}",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  file_url: $json.file_url,\n  case_id: $json.case_id\n} }}"
+      }
+    },
+    {
+      "id": "IfClean",
+      "name": "IF Clean",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2220, 320],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.clean || $json.result === 'clean'}}",
+              "operation": "isTrue"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "OCRProcess",
+      "name": "OCR & Metadata Extraction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2500, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.DMS_OCR_URL}}",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  file_url: $json.file_url,\n  case_id: $json.case_id\n} }}"
+      }
+    },
+    {
+      "id": "StoreInDMS",
+      "name": "Store in DMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2780, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.DMS_API_URL}}/documents",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  case_id: $json.case_id,\n  file_url: $json.file_url,\n  text: $json.text,\n  metadata: $json.metadata\n} }}"
+      }
+    },
+    {
+      "id": "NotifyLawyer",
+      "name": "Notify Lawyer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [3060, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SLACK_WEBHOOK_URL}}",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  text: `New documents uploaded for case ${$json.case_id}.`\n} }}"
+      }
+    },
+    {
+      "id": "ThankYouSMS",
+      "name": "Send Thank You SMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [3340, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.TWILIO_API_BASE_URL}}/Messages.json",
+        "authentication": "predefinedCredentialType",
+        "queryParametersUi": {
+          "parameter": [
+            { "name": "To", "value": "={{$json.client_phone}}" },
+            { "name": "From", "value": "={{$env.TWILIO_FROM_NUMBER}}" },
+            { "name": "Body", "value": "={{`Thank you for uploading your documents. Our team will review them shortly.`}}" }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "twilioAuth"
+        }
+      }
+    },
+    {
+      "id": "TriggerRAGIngestion",
+      "name": "Trigger RAG Ingestion",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [3620, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.BACKEND_API_URL}}/api/documents/upload",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  case_id: $json.case_id,\n  document_url: $json.file_url\n} }}"
+      }
+    },
+    {
+      "id": "ErrorNotifier",
+      "name": "Error Notifier (Slack)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2500, 460],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SLACK_ERROR_WEBHOOK_URL}}",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  text: `AttorneyAI document workflow failed: ${JSON.stringify($json)}`\n} }}"
+      }
+    }
+  ],
+  "connections": {
+    "Case Qualified Webhook": {
+      "main": [
+        [
+          {
+            "node": "Set Case Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Case Data": {
+      "main": [
+        [
+          {
+            "node": "Determine Required Documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Determine Required Documents": {
+      "main": [
+        [
+          {
+            "node": "Generate Upload Link (S3 Presigned)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Document Request Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monitor Uploads (Webhook)": {
+      "main": [
+        [
+          {
+            "node": "Virus Scan (ClamAV)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Virus Scan (ClamAV)": {
+      "main": [
+        [
+          {
+            "node": "IF Clean",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Clean": {
+      "main": [
+        [
+          {
+            "node": "OCR & Metadata Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR & Metadata Extraction": {
+      "main": [
+        [
+          {
+            "node": "Store in DMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store in DMS": {
+      "main": [
+        [
+          {
+            "node": "Notify Lawyer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Lawyer": {
+      "main": [
+        [
+          {
+            "node": "Send Thank You SMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Thank You SMS": {
+      "main": [
+        [
+          {
+            "node": "Trigger RAG Ingestion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
+

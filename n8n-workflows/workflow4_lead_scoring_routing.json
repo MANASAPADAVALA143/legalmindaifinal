@@ -1,0 +1,342 @@
+{
+  "name": "AttorneyAI - Workflow 4 - Lead Scoring & Routing",
+  "nodes": [
+    {
+      "id": "Webhook",
+      "name": "Call Ended Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [260, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "attorneyai/lead-scoring",
+        "responseMode": "onReceived",
+        "responseData": "default"
+      }
+    },
+    {
+      "id": "SetTranscript",
+      "name": "Set Transcript Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [540, 300],
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "string": [
+            { "name": "callId", "value": "={{$json[\"call_id\"] || $json[\"id\"]}}" },
+            { "name": "transcript", "value": "={{$json[\"transcript_text\"] || \"\"}}" },
+            { "name": "clientPhone", "value": "={{$json[\"caller_number\"]}}" },
+            { "name": "clientEmail", "value": "={{$json[\"client_email\"] || \"\"}}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "AnalyzeLead",
+      "name": "Analyze Lead (LLM API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [820, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.LEAD_ANALYZER_URL}}/analyze",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { transcript: $json.transcript } }}"
+      }
+    },
+    {
+      "id": "ComputeScore",
+      "name": "Compute Lead Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 300],
+      "parameters": {
+        "language": "JavaScript",
+        "code": "const item = items[0];\n// Expect analyzer to return partial scores\nconst res = item.json;\nconst caseValue = res.case_value_score || 0;\nconst urgency = res.urgency_score || 0;\nconst qualification = res.qualification_score || 0;\n// Weighted average\nconst score = Math.round(caseValue * 0.4 + urgency * 0.3 + qualification * 0.3);\nitem.json.leadScore = score;\nreturn [item];"
+      }
+    },
+    {
+      "id": "LogScore",
+      "name": "Log Lead Score",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1380, 300],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO lead_scores (call_id, score, created_at) VALUES ({{$json.callId}}, {{$json.leadScore}}, NOW());"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "postgresLogging"
+        }
+      }
+    },
+    {
+      "id": "RouteHot",
+      "name": "IF Hot Lead (>80)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1660, 220],
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json[\"leadScore\"]}}",
+              "operation": "larger",
+              "value2": 80
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "RouteWarm",
+      "name": "IF Warm Lead (50-80)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1660, 380],
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json[\"leadScore\"]}}",
+              "operation": "largerEqual",
+              "value2": 50
+            },
+            {
+              "value1": "={{$json[\"leadScore\"]}}",
+              "operation": "smallerEqual",
+              "value2": 80
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "HotActions",
+      "name": "Hot Lead Actions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1940, 180],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SLACK_WEBHOOK_URL}}",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ {\n  text: `HOT lead scored ${$json.leadScore}. Immediate follow-up required. Call ID: ${$json.callId}`\n} }}"
+      }
+    },
+    {
+      "id": "HotCRM",
+      "name": "Flag Hot in CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2220, 180],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.CRM_BASE_URL}}/leads/flag",
+        "authentication": "predefinedCredentialType",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { call_id: $json.callId, score: $json.leadScore, status: 'hot' } }}"
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "crmAuth"
+        }
+      }
+    },
+    {
+      "id": "WarmActions",
+      "name": "Warm Lead Actions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1940, 360],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.CRM_BASE_URL}}/followups",
+        "authentication": "predefinedCredentialType",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { call_id: $json.callId, score: $json.leadScore, follow_up_in_hours: 24 } }}"
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "crmAuth"
+        }
+      }
+    },
+    {
+      "id": "ColdActions",
+      "name": "Cold Lead Actions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1940, 520],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.MARKETING_API_URL}}/newsletter/subscribe",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { email: $json.clientEmail, phone: $json.clientPhone } }}"
+      }
+    },
+    {
+      "id": "ColdAutoResponse",
+      "name": "Cold Auto Response SMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2220, 520],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.TWILIO_API_BASE_URL}}/Messages.json",
+        "authentication": "predefinedCredentialType",
+        "queryParametersUi": {
+          "parameter": [
+            { "name": "To", "value": "={{$json.clientPhone}}" },
+            { "name": "From", "value": "={{$env.TWILIO_FROM_NUMBER}}" },
+            { "name": "Body", "value": "={{`Thank you for contacting us. Based on your details, we may not be the best fit, but we will send you helpful resources.`}}" }
+          ]
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "twilioAuth"
+        }
+      }
+    },
+    {
+      "id": "ErrorNotifier",
+      "name": "Error Notifier (Slack)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1380, 520],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SLACK_ERROR_WEBHOOK_URL}}",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { text: `AttorneyAI lead scoring workflow failed: ${JSON.stringify($json)}` } }}"
+      }
+    }
+  ],
+  "connections": {
+    "Call Ended Webhook": {
+      "main": [
+        [
+          {
+            "node": "Set Transcript Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Transcript Data": {
+      "main": [
+        [
+          {
+            "node": "Analyze Lead (LLM API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Lead (LLM API)": {
+      "main": [
+        [
+          {
+            "node": "Compute Lead Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Lead Score": {
+      "main": [
+        [
+          {
+            "node": "Log Lead Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Lead Score": {
+      "main": [
+        [
+          {
+            "node": "IF Hot Lead (>80)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "IF Warm Lead (50-80)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Hot Lead (>80)": {
+      "main": [
+        [
+          {
+            "node": "Hot Lead Actions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Warm Lead (50-80)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hot Lead Actions": {
+      "main": [
+        [
+          {
+            "node": "Flag Hot in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Warm Lead (50-80)": {
+      "main": [
+        [
+          {
+            "node": "Warm Lead Actions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cold Lead Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cold Lead Actions": {
+      "main": [
+        [
+          {
+            "node": "Cold Auto Response SMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
+
